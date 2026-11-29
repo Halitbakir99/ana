@@ -169,7 +169,10 @@ def _pick_data_dir():
     return "."
 
 
-DATA_DIR = _pick_data_dir()
+# همیشه مطلق: nginx مسیرهای نسبی داخل کانفیگ را نسبت به prefix خودش
+# (مثلاً /usr/share/nginx) باز می‌کند، نه نسبت به cwd برنامه — همین باعث می‌شد
+# روی Railway خطای «open() "/usr/share/nginx/./.nginx/nginx.pid" failed» بگیریم.
+DATA_DIR = os.path.abspath(_pick_data_dir())
 
 try:
     if DATA_DIR not in (".", ""):
@@ -1253,9 +1256,20 @@ def start_nginx():
     # مسیرهای موقت و pid داخل DATA_DIR: در کانتینرهایی که با کاربر غیرروت اجرا
     # می‌شوند `/var/lib/nginx` و `/run` قابل نوشتن نیستند و nginx بی‌دلیل
     # «config test failed» می‌داد.
-    nginx_tmp = os.path.join(DATA_DIR, ".nginx")
-    for sub in ("body", "proxy", "fastcgi", "uwsgi", "scgi"):
-        os.makedirs(os.path.join(nginx_tmp, sub), exist_ok=True)
+    nginx_tmp = os.path.abspath(os.path.join(DATA_DIR, ".nginx"))
+    try:
+        for sub in ("body", "proxy", "fastcgi", "uwsgi", "scgi"):
+            os.makedirs(os.path.join(nginx_tmp, sub), exist_ok=True)
+        probe = os.path.join(nginx_tmp, ".write-test")
+        with open(probe, "w") as _f:
+            _f.write("ok")
+        os.remove(probe)
+    except Exception as e:
+        # اگر DATA_DIR قابل نوشتن نبود، مسیرهای موقت را به /tmp ببر (فقط برای nginx)
+        print(f"[vega] ⚠ {nginx_tmp} قابل نوشتن نیست ({e}) → /tmp/.vega-nginx", flush=True)
+        nginx_tmp = os.path.abspath("/tmp/.vega-nginx")
+        for sub in ("body", "proxy", "fastcgi", "uwsgi", "scgi"):
+            os.makedirs(os.path.join(nginx_tmp, sub), exist_ok=True)
 
     nginx_conf = f"""
 pid {nginx_tmp}/nginx.pid;

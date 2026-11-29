@@ -1333,9 +1333,48 @@ http {{
         capture_output=True, text=True,
     )
     if test.returncode != 0:
-        print("[vega] nginx config نامعتبر است → پنل مستقیم اجرا می‌شود\n"
-              + (test.stderr or "").strip(), flush=True)
-        return False
+        reason = (test.stderr or "").strip()
+        print("[vega] ⚠ nginx: کانفیگ کامل رد شد — تلاش با کانفیگ حداقلی\n" + reason, flush=True)
+        # کانفیگ حداقلی: فقط پنل را سرو می‌کند تا لااقل صفحه‌ها بالا باشند و
+        # دلیل خرابی در لاگ دیده شود (مسیر تونل ندارد).
+        minimal = f"""
+pid {nginx_tmp}/nginx.pid;
+error_log /dev/stderr warn;
+events {{ worker_connections 1024; }}
+http {{
+    access_log /dev/stdout;
+    client_body_temp_path {nginx_tmp}/body;
+    proxy_temp_path {nginx_tmp}/proxy;
+    fastcgi_temp_path {nginx_tmp}/fastcgi;
+    uwsgi_temp_path {nginx_tmp}/uwsgi;
+    scgi_temp_path {nginx_tmp}/scgi;
+    server {{
+        {listen_lines}
+        server_name _;
+        location / {{
+            proxy_pass http://127.0.0.1:{FLASK_PORT};
+            proxy_set_header Host $http_host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        }}
+    }}
+}}
+"""
+        try:
+            with open(NGINX_CONFIG_PATH, "w", encoding="utf-8") as f:
+                f.write(minimal)
+            test = subprocess.run([nginx_bin, "-t", "-c", os.path.abspath(NGINX_CONFIG_PATH)],
+                                  capture_output=True, text=True)
+        except Exception as e:
+            test = type("R", (), {"returncode": 1, "stderr": str(e)})()
+        if test.returncode != 0:
+            print("[vega] ✗ nginx حتی با کانفیگ حداقلی هم بالا نمی‌آید → پنل بدون nginx\n"
+                  + (test.stderr or "").strip(), flush=True)
+            print("[vega] ⚠ در این حالت هیچ کانفیگ VLESS کار نمی‌کند (مسیر تونل وجود ندارد).",
+                  flush=True)
+            return False
+        print("[vega] ⚠ nginx با کانفیگ حداقلی بالا می‌آید: پنل سالم، تونل خاموش. "
+              "دلیل را از خطوط بالا بخوان.", flush=True)
 
     try:
         subprocess.Popen(
@@ -3159,6 +3198,15 @@ def main():
     except Exception as e:
         print(f"[vega] start_nginx با خطا متوقف شد: {e}", flush=True)
         nginx_ok = False
+
+    print(f"[vega] ═ وضعیت نهایی ═ هسته: {xray_version() or 'پیدا نشد!'} · "
+          f"پروسهٔ Xray: {'فعال' if xray_manager.running() else 'خاموش!'} · "
+          f"nginx: {'فعال' if nginx_ok else 'خاموش!'} · "
+          f"رله: {'فعال' if RELAY_ACTIVE else 'غیرفعال'} · "
+          f"پورت: {PUBLIC_PORT}", flush=True)
+    if not nginx_ok:
+        print("[vega] ⚠ بدون nginx هیچ کانفیگی وصل نمی‌شود — منشأ را در خطوط بالا ببین.",
+              flush=True)
 
     if nginx_ok:
         # nginx ترافیک را روی PORT می‌گیرد و Flask پشتش روی 127.0.0.1 است

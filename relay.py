@@ -17,12 +17,18 @@ import asyncio
 import threading
 import time
 
+_LEGACY_API = False
 try:
-    import websockets
+    # API جدید (websockets 13+): هندلر فقط websocket می‌گیرد
     from websockets.asyncio.server import serve as ws_serve
-except Exception:  # pragma: no cover - نصب‌نشده
-    websockets = None
-    ws_serve = None
+    import websockets  # noqa: F401
+except Exception:  # pragma: no cover
+    try:
+        # API قدیمی (websockets 10–12): هندلر (websocket, path)
+        from websockets.server import serve as ws_serve  # type: ignore
+        _LEGACY_API = True
+    except Exception:
+        ws_serve = None
 
 
 class Relay:
@@ -106,7 +112,9 @@ class Relay:
     async def _handle(self, websocket):
         try:
             request = getattr(websocket, "request", None)
-            path = (getattr(request, "path", "") or "").split("?")[0]
+            raw_path = (getattr(request, "path", None)
+                        or getattr(websocket, "path", "") or "")
+            path = raw_path.split("?")[0]
             ip = "unknown"
             if request is not None and request.headers:
                 ip = (request.headers.get("x-real-ip")
@@ -191,9 +199,17 @@ class Relay:
                 pass
 
     # ── چرخهٔ عمر ─────────────────────────────────────────────────────────
+    def _handler(self):
+        """آداپتور امضای هندلر بین API جدید و قدیمی websockets."""
+        if _LEGACY_API:
+            async def legacy_handler(websocket, _path=None):
+                await self._handle(websocket)
+            return legacy_handler
+        return self._handle
+
     async def _serve(self):
         self._server = await ws_serve(
-            self._handle, *self.listen,
+            self._handler(), *self.listen,
             max_size=None,           # فریم VLESS می‌تواند بزرگ باشد
             compression=None,        # فشرده‌سازی هم CPU می‌خورد هم اثر انگشت می‌سازد
             ping_interval=None,      # پینگ اضافه روی تونل تولید نکن
